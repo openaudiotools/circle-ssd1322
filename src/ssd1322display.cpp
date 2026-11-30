@@ -24,7 +24,6 @@
 
 enum TSSD1322Command : u8
 {
-	EnableGrayScaleTable	= 0x00,
 	SetColumnAddress	= 0x15,
 	WriteRAM		= 0x5C,
 	SetRowAddress		= 0x75,
@@ -32,21 +31,18 @@ enum TSSD1322Command : u8
 	SetStartLine		= 0xA1,
 	SetDisplayOffset	= 0xA2,
 	NormalDisplay		= 0xA6,
-	SetFunctionSelect	= 0xAB,
+	SetVDDRegulator		= 0xAB,
 	DisplayOff		= 0xAE,
 	DisplayOn		= 0xAF,
 	SetPhaseLength		= 0xB1,
 	SetClockDivider		= 0xB3,
 	DisplayEnhancementA	= 0xB4,
-	SetGPIO			= 0xB5,
-	SetSecondPrecharge	= 0xB6,
 	SelectDefaultGrayTable	= 0xB9,
 	SetPrechargeVoltage	= 0xBB,
 	SetVCOMH		= 0xBE,
 	SetContrastCurrent	= 0xC1,
 	MasterContrast		= 0xC7,
 	SetMuxRatio		= 0xCA,
-	DisplayEnhancementB	= 0xD1,
 	SetCommandLock		= 0xFD
 };
 
@@ -81,10 +77,10 @@ boolean CSSD1322Display::Initialize (void)
 {
 	HardwareReset ();
 
-	// Remap byte 1: bit 4 = COM scan direction, bit 1 = nibble remap,
-	// bit 2 = column address remap. Byte 2 = dual COM line mode.
-	// TODO: the 180 degree value is unverified on hardware.
-	const u8 ucRemap = m_nRotation == 180 ? 0x06 : 0x14;
+	// Remap byte 1: bit 2 = nibble remap, bit 4 = COM scan direction,
+	// bit 1 = column address remap. Byte 2: 0x11 = dual COM line mode.
+	// Values from the norns matron driver: 0x04 on shields, 0x16 on the CM3 norns.
+	const u8 ucRemap = m_nRotation == 180 ? 0x16 : 0x04;
 
 	struct TInitStep
 	{
@@ -95,25 +91,22 @@ boolean CSSD1322Display::Initialize (void)
 
 	const TInitStep InitSequence[] =
 	{
-		{SetCommandLock,	 1, {0x12}},		// unlock
+		{SetCommandLock,	 1, {0x12}},		// unlock (reset default)
 		{DisplayOff,		 0, {}},
+		{SelectDefaultGrayTable, 0, {}},		// linear gray scale
 		{SetClockDivider,	 1, {0x91}},
 		{SetMuxRatio,		 1, {Height - 1}},
 		{SetDisplayOffset,	 1, {0x00}},
 		{SetStartLine,		 1, {0x00}},
-		{SetRemap,		 2, {ucRemap, 0x11}},
-		{SetGPIO,		 1, {0x00}},
-		{SetFunctionSelect,	 1, {0x01}},		// internal VDD regulator
+		{SetVDDRegulator,	 1, {0x01}},		// internal VDD regulator
 		{DisplayEnhancementA,	 2, {0xA0, 0xFD}},
-		{SetContrastCurrent,	 1, {0x9F}},
+		{SetContrastCurrent,	 1, {0x7F}},
 		{MasterContrast,	 1, {0x0F}},
-		{SelectDefaultGrayTable, 0, {}},
-		{SetPhaseLength,	 1, {0xE2}},
-		{DisplayEnhancementB,	 2, {0x82, 0x20}},
+		{SetPhaseLength,	 1, {0xF2}},
 		{SetPrechargeVoltage,	 1, {0x1F}},
-		{SetSecondPrecharge,	 1, {0x08}},
-		{SetVCOMH,		 1, {0x07}},
+		{SetVCOMH,		 1, {0x04}},
 		{NormalDisplay,		 0, {}},
+		{SetRemap,		 2, {ucRemap, 0x11}},
 	};
 
 	for (const TInitStep &Step : InitSequence)
@@ -124,6 +117,7 @@ boolean CSSD1322Display::Initialize (void)
 		}
 	}
 
+	// Clear before switching on, so no stale RAM is ever visible
 	Clear ();
 
 	return WriteCommand (DisplayOn);
@@ -146,8 +140,7 @@ void CSSD1322Display::SetContrast (u8 ucContrast)
 
 void CSSD1322Display::Clear (TRawColor nColor)
 {
-	u8 ucByte = (nColor & 0x0F) * 0x11;
-	memset (m_Framebuffer, ucByte, sizeof m_Framebuffer);
+	memset (m_Framebuffer, ToRAM (nColor), sizeof m_Framebuffer);
 
 	Flush (0, Width - 1, 0, Height - 1);
 }
@@ -160,15 +153,7 @@ void CSSD1322Display::SetPixel (unsigned nPosX, unsigned nPosY, TRawColor nColor
 		return;
 	}
 
-	u8 *pByte = &m_Framebuffer[nPosY][nPosX / 2];
-	if (nPosX & 1)
-	{
-		*pByte = (*pByte & 0xF0) | (nColor & 0x0F);
-	}
-	else
-	{
-		*pByte = (*pByte & 0x0F) | ((nColor & 0x0F) << 4);
-	}
+	m_Framebuffer[nPosY][nPosX] = ToRAM (nColor);
 
 	Flush (nPosX, nPosX, nPosY, nPosY);
 }
@@ -185,11 +170,7 @@ void CSSD1322Display::SetArea (const TArea &rArea, const void *pPixels,
 	{
 		for (unsigned x = rArea.x1; x <= rArea.x2; x++)
 		{
-			u8 ucGray = *pFrom++ & 0x0F;
-			u8 *pByte = &m_Framebuffer[y][x / 2];
-
-			*pByte = x & 1 ? (*pByte & 0xF0) | ucGray
-				       : (*pByte & 0x0F) | (ucGray << 4);
+			m_Framebuffer[y][x] = ToRAM (*pFrom++);
 		}
 	}
 
@@ -204,16 +185,22 @@ void CSSD1322Display::SetArea (const TArea &rArea, const void *pPixels,
 boolean CSSD1322Display::WriteFrame (const void *pFrame)
 {
 	assert (pFrame != nullptr);
-	memcpy (m_Framebuffer, pFrame, sizeof m_Framebuffer);
+
+	const u8 *pFrom = (const u8 *) pFrame;
+	u8 *pTo = &m_Framebuffer[0][0];
+	for (unsigned i = 0; i < FrameBytes; i++)
+	{
+		*pTo++ = ToRAM (*pFrom++);
+	}
 
 	return Flush (0, Width - 1, 0, Height - 1);
 }
 
 boolean CSSD1322Display::Flush (unsigned x1, unsigned x2, unsigned y1, unsigned y2)
 {
-	// One controller column address covers 4 pixels (2 bytes)
-	unsigned nCol1 = x1 / 4;
-	unsigned nCol2 = x2 / 4;
+	// One controller column address covers 4 segments = 2 pixels (2 bytes)
+	unsigned nCol1 = x1 / 2;
+	unsigned nCol2 = x2 / 2;
 
 	const u8 Cols[] = {(u8) (m_nColumnOffset + nCol1), (u8) (m_nColumnOffset + nCol2)};
 	const u8 Rows[] = {(u8) y1, (u8) y2};
@@ -226,7 +213,7 @@ boolean CSSD1322Display::Flush (unsigned x1, unsigned x2, unsigned y1, unsigned 
 	}
 
 	unsigned nBytesPerRow = (nCol2 - nCol1 + 1) * 2;
-	if (nBytesPerRow == Width / 2)
+	if (nBytesPerRow == Width)
 	{
 		// Full rows are contiguous in the framebuffer
 		return WriteData (m_Framebuffer[y1], nBytesPerRow * (y2 - y1 + 1));
