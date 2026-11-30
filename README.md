@@ -8,7 +8,7 @@ On this panel every pixel is driven by two adjacent SSD1322 segments. So one pix
 
 It was written for [Enginornium](https://github.com/openaudiotools/enginornium), a bare-metal firmware for the Norns Shield XL. It does not depend on that project.
 
-> **Status:** being brought up on a shieldXL (Pi 3B+). A first version that wrote 4-bit packed pixels to columns 28–59 lit only half the panel; this version follows norns' geometry and is awaiting a retest.
+> **Status:** works on a shieldXL with a Pi 3B+ (2026-12-01). A full-frame test pattern fills the panel, the gray levels ramp evenly, and rotation 0 shows it the right way up. `SetRotation(180)` and partial updates through `SetPixel()`/`SetArea()` have not been tried on hardware yet.
 
 ## Usage
 
