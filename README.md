@@ -16,7 +16,7 @@ It was written for [Enginornium](https://github.com/openaudiotools/enginornium),
 #include <ssd1322/ssd1322display.h>
 
 CSPIMaster      m_SPIMaster (10000000, 0, 0, 0);
-CSSD1322Display m_Display (&m_SPIMaster, /*DC*/ 25, /*RESET*/ 24);
+CSSD1322Display m_Display (&m_SPIMaster, /*DC*/ 5, /*RESET*/ 6);    // norns shield pins
 
 // ...after m_SPIMaster.Initialize ()
 m_Display.Initialize ();
