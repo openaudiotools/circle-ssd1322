@@ -25,22 +25,22 @@
 #include <circle/gpiopin.h>
 #include <circle/types.h>
 
-/// \brief Driver for SSD1322-based 128x64 grayscale OLEDs (e.g. NHD-2.7-12864WDW3-M)
+/// \brief Driver for the NHD-2.7-12864WDW3-M 128x64 grayscale OLED (SSD1322)
+///
+/// This is the display of the monome norns and norns shields. On this panel
+/// every pixel is driven by two adjacent SSD1322 segments, so one pixel is
+/// one byte in controller RAM (the gray level in both nibbles), and the
+/// panel occupies controller columns 28..91. The init sequence and these
+/// values follow the norns matron driver (matron/src/hardware/screen/ssd1322.cc).
 ///
 /// Uses the CDisplay interface with color model I8, where a raw color is a
-/// gray level 0 (off) .. 15 (full brightness). The driver keeps a local
-/// 4-bit framebuffer (4 KB). Besides the CDisplay methods, applications that
-/// render whole frames can draw into a buffer of their own and push it with
-/// WriteFrame(), which is a single SPI transfer.
-///
-/// \note The init sequence follows the Newhaven reference code for the
-///	  NHD-2.7-12864WD panels. Not yet tested on hardware.
+/// gray level 0 (off) .. 15 (full brightness).
 class CSSD1322Display : public CDisplay
 {
 public:
 	static const unsigned Width = 128;
 	static const unsigned Height = 64;
-	static const unsigned FrameBytes = Width * Height / 2;
+	static const unsigned FrameBytes = Width * Height;	///< one byte per pixel
 
 	static const TRawColor Black = 0;
 	static const TRawColor White = 15;
@@ -60,12 +60,13 @@ public:
 
 	~CSSD1322Display (void);
 
-	/// \brief First controller column (in units of 4 pixels) the panel is wired to
-	/// \note The SSD1322 has 480 columns of RAM; 128-pixel panels usually start at 28.
-	///	  Must be set before Initialize().
+	/// \brief First controller column address (4 segments each) of the panel
+	/// \note Default 28. Must be set before Initialize().
 	void SetColumnOffset (unsigned nOffset)	{ m_nColumnOffset = nOffset; }
 
 	/// \brief Rotate by 180 degrees (0 or 180). Must be set before Initialize().
+	/// \note 0 is the orientation of norns shields (remap 0x04), 180 the one
+	///	  of the original CM3 norns (remap 0x16).
 	void SetRotation (unsigned nDegrees)	{ m_nRotation = nDegrees; }
 
 	/// \return Operation successful?
@@ -84,7 +85,7 @@ public:
 	/// \brief Clear the whole display to one gray level
 	void Clear (TRawColor nColor = Black);
 
-	/// \brief Set one pixel (writes the 4-pixel column group it belongs to)
+	/// \brief Set one pixel (writes the 2-pixel column it belongs to)
 	void SetPixel (unsigned nPosX, unsigned nPosY, TRawColor nColor);
 
 	/// \brief Set an area from an array of one byte per pixel (gray level 0..15)
@@ -92,9 +93,8 @@ public:
 		      TAreaCompletionRoutine *pRoutine = nullptr,
 		      void *pParam = nullptr);
 
-	/// \brief Push a full frame in the controller's native format
-	/// \param pFrame FrameBytes bytes, row-major, two pixels per byte,
-	///		  left pixel in the high nibble
+	/// \brief Push a full frame
+	/// \param pFrame FrameBytes bytes, row-major, one gray level (0..15) per byte
 	boolean WriteFrame (const void *pFrame);
 
 private:
@@ -103,8 +103,10 @@ private:
 	boolean WriteCommand (u8 ucCommand, const u8 *pParams = nullptr, unsigned nParams = 0);
 	boolean WriteData (const void *pData, unsigned nLength);
 
-	/// \brief Write framebuffer rows y1..y2, pixel columns x1..x2 (aligned to 4 pixels)
+	/// \brief Write framebuffer rows y1..y2, pixel columns x1..x2 (aligned to 2 pixels)
 	boolean Flush (unsigned x1, unsigned x2, unsigned y1, unsigned y2);
+
+	static u8 ToRAM (TRawColor nColor)	{ return (nColor & 0x0F) * 0x11; }
 
 private:
 	CSPIMaster *m_pSPIMaster;
@@ -118,7 +120,7 @@ private:
 	unsigned m_nColumnOffset;
 	unsigned m_nRotation;
 
-	u8 m_Framebuffer[Height][Width / 2];
+	u8 m_Framebuffer[Height][Width];	// controller format: gray level in both nibbles
 };
 
 #endif
