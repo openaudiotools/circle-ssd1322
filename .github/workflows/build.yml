@@ -32,12 +32,13 @@ jobs:
           curl -fsSL "https://developer.arm.com/-/media/Files/downloads/gnu/13.3.rel1/binrel/${TOOLCHAIN}.tar.xz" \
             | tar -xJ -C toolchain --strip-components=1
 
+      - name: Add toolchain to PATH
+        run: echo "$PWD/toolchain/bin" >> "$GITHUB_PATH"
+
       - name: Configure Circle
         run: |
           git clone --depth 1 --branch "$CIRCLE_TAG" https://github.com/rsta2/circle.git ../circle
           cd ../circle && ./configure -r ${{ matrix.rasppi }} -p aarch64-none-elf- -f
 
       - name: Build library
-        run: |
-          export PATH="$PWD/toolchain/bin:$PATH"
-          make CIRCLEHOME=../circle
+        run: make CIRCLEHOME=../circle
