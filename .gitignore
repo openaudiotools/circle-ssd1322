@@ -1,0 +1,8 @@
+*.o
+*.d
+*.a
+*.img
+*.elf
+*.lst
+*.map
+/out/

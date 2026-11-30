@@ -1,0 +1,41 @@
+# circle-ssd1322
+
+A driver for **SSD1322** 4-bit grayscale OLED controllers over 4-wire SPI, written for [Circle](https://github.com/rsta2/circle), the bare-metal C++ environment for the Raspberry Pi. It targets 128x64 panels such as the Newhaven `NHD-2.7-12864WDW3-M`, the display used on the norns and Norns Shield XL.
+
+The driver implements Circle's `CDisplay` interface, so it is used the same way as the SSD1306/SSD1309 drivers in `addon/display`. It uses the `I8` color model, where a raw color is a gray level from 0 to 15. Apps that render whole frames can also push a native 4 KB framebuffer in one SPI transfer with `WriteFrame()`.
+
+It was written for [Enginornium](https://github.com/openaudiotools/enginornium), a bare-metal firmware for the Norns Shield XL. It does not depend on that project.
+
+> **Status:** the init sequence follows Newhaven's reference code. The driver compiles for Pi 3, 4 and 5 but **has not been tested on hardware yet.** The 180° rotation remap values are unverified.
+
+## Usage
+
+```cpp
+#include <ssd1322/ssd1322display.h>
+
+CSPIMaster      m_SPIMaster (10000000, 0, 0, 0);
+CSSD1322Display m_Display (&m_SPIMaster, /*DC*/ 25, /*RESET*/ 24);
+
+// ...after m_SPIMaster.Initialize ()
+m_Display.Initialize ();
+m_Display.SetPixel (10, 10, CSSD1322Display::White);
+
+static u8 Frame[CSSD1322Display::FrameBytes];   // 2 px per byte, left pixel in high nibble
+m_Display.WriteFrame (Frame);
+```
+
+Panels narrower than the controller's 480-column RAM are wired to a window inside it. `SetColumnOffset()` sets that window, in units of 4 pixels. The default is 28, which is typical for 128-pixel panels.
+
+## Building
+
+Configure and build Circle first. Then run:
+
+```sh
+make CIRCLEHOME=/path/to/circle
+```
+
+This builds `libssd1322.a`. In your application's Makefile, add `-I <this repo>/include` to `INCLUDE` and `libssd1322.a` to `LIBS`.
+
+## License
+
+GPL-3.0-or-later, the same as Circle.

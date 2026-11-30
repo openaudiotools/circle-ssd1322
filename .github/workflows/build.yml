@@ -1,0 +1,43 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CIRCLE_TAG: Step51.1.1
+  TOOLCHAIN: arm-gnu-toolchain-13.3.rel1-x86_64-aarch64-none-elf
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        rasppi: [3, 4, 5]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache toolchain
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: toolchain
+          key: ${{ env.TOOLCHAIN }}
+
+      - name: Download toolchain
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir toolchain
+          curl -fsSL "https://developer.arm.com/-/media/Files/downloads/gnu/13.3.rel1/binrel/${TOOLCHAIN}.tar.xz" \
+            | tar -xJ -C toolchain --strip-components=1
+
+      - name: Configure Circle
+        run: |
+          git clone --depth 1 --branch "$CIRCLE_TAG" https://github.com/rsta2/circle.git ../circle
+          cd ../circle && ./configure -r ${{ matrix.rasppi }} -p aarch64-none-elf- -f
+
+      - name: Build library
+        run: |
+          export PATH="$PWD/toolchain/bin:$PATH"
+          make CIRCLEHOME=../circle
