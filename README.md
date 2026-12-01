@@ -8,7 +8,7 @@ On this panel every pixel is driven by two adjacent SSD1322 segments. So one pix
 
 It was written for [Enginornium](https://github.com/openaudiotools/enginornium), a bare-metal firmware for the Norns Shield XL. It does not depend on that project.
 
-> **Status:** works on a shieldXL with a Pi 3B+ (2026-12-01). A full-frame test pattern fills the panel, the gray levels ramp evenly, and rotation 0 shows it the right way up. `SetRotation(180)` and partial updates through `SetPixel()`/`SetArea()` have not been tried on hardware yet.
+> **Status:** works on a shieldXL with a Pi 3B+ (2026-12-01). A full-frame test pattern fills the panel, the gray levels ramp evenly, and rotation 0 shows it the right way up. Sending frames by DMA (`StartWriteFrame()`) works too (2026-12-02). `SetRotation(180)` and partial updates through `SetPixel()`/`SetArea()` have not been tried on hardware yet.
 
 ## Usage
 
@@ -25,6 +25,23 @@ m_Display.SetPixel (10, 10, CSSD1322Display::White);
 static u8 Frame[CSSD1322Display::FrameBytes];   // 128x64, one gray level (0..15) per byte
 m_Display.WriteFrame (Frame);
 ```
+
+### Sending frames by DMA
+
+A frame is 8 KB, about 6.5 ms at 10 MHz. With `CSPIMaster` the CPU waits for all of it. Pass a `CSPIMasterDMA` instead, and `StartWriteFrame()` copies the frame, sends it by DMA, and returns at once:
+
+```cpp
+CSPIMasterDMA   m_SPIMaster (&m_Interrupt, 10000000, 0, 0);
+CSSD1322Display m_Display (&m_SPIMaster, /*DC*/ 5, /*RESET*/ 6);
+
+// in the main loop
+if (!m_Display.IsBusy ())
+{
+	m_Display.StartWriteFrame (Frame);     // returns FALSE while the last frame is still being sent
+}
+```
+
+Commands, `WriteFrame()`, `SetPixel()` and `SetArea()` stay polled, and they first wait for a running frame transfer to finish. The DMA completion interrupt runs on core 0, so call `StartWriteFrame()` from core 0.
 
 `SetRotation(0)` gives the orientation used on norns shields (remap `0x04`), and `SetRotation(180)` the one used on the original CM3 norns (remap `0x16`). `SetColumnOffset()` moves the panel's window inside the controller RAM, in column addresses (2 pixels each). The default is 28.
 

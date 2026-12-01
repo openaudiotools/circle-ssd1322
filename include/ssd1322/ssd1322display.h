@@ -22,6 +22,8 @@
 
 #include <circle/display.h>
 #include <circle/spimaster.h>
+#include <circle/spimasterdma.h>
+#include <circle/synchronize.h>
 #include <circle/gpiopin.h>
 #include <circle/types.h>
 
@@ -35,6 +37,10 @@
 ///
 /// Uses the CDisplay interface with color model I8, where a raw color is a
 /// gray level 0 (off) .. 15 (full brightness).
+///
+/// With a CSPIMasterDMA, StartWriteFrame() sends a frame by DMA and returns
+/// at once; commands and the other methods stay polled and first wait for a
+/// running frame transfer to finish.
 class CSSD1322Display : public CDisplay
 {
 public:
@@ -54,6 +60,14 @@ public:
 	/// \param nCPOL SPI clock polarity
 	/// \param nCPHA SPI clock phase
 	CSSD1322Display (CSPIMaster *pSPIMaster,
+			 unsigned nDCPin, unsigned nResetPin,
+			 unsigned nChipSelect = 0, unsigned nClockSpeed = 10000000,
+			 unsigned nCPOL = 0, unsigned nCPHA = 0);
+
+	/// \brief Same, with an SPI master that can send frames by DMA
+	/// \note The completion interrupt runs on core 0, so call
+	///	  StartWriteFrame() from core 0 too.
+	CSSD1322Display (CSPIMasterDMA *pSPIMaster,
 			 unsigned nDCPin, unsigned nResetPin,
 			 unsigned nChipSelect = 0, unsigned nClockSpeed = 10000000,
 			 unsigned nCPOL = 0, unsigned nCPHA = 0);
@@ -93,15 +107,30 @@ public:
 		      TAreaCompletionRoutine *pRoutine = nullptr,
 		      void *pParam = nullptr);
 
-	/// \brief Push a full frame
+	/// \brief Push a full frame and wait until it is sent
 	/// \param pFrame FrameBytes bytes, row-major, one gray level (0..15) per byte
 	boolean WriteFrame (const void *pFrame);
+
+	/// \brief Start sending a full frame by DMA and return at once
+	/// \param pFrame FrameBytes bytes, row-major, one gray level (0..15) per byte;
+	///	   copied, so it may be changed as soon as this returns
+	/// \return FALSE if the previous frame is still being sent (nothing is
+	///	    changed then; try again later), or without a CSPIMasterDMA
+	boolean StartWriteFrame (const void *pFrame);
+
+	/// \return TRUE while a frame started with StartWriteFrame() is being sent
+	boolean IsBusy (void) const		{ return m_bBusy; }
 
 private:
 	void HardwareReset (void);
 
+	void CopyFrame (const void *pFrame);
+	void WaitWhileBusy (void);
+	static void DMACompletionRoutine (boolean bStatus, void *pParam);
+
 	boolean WriteCommand (u8 ucCommand, const u8 *pParams = nullptr, unsigned nParams = 0);
 	boolean WriteData (const void *pData, unsigned nLength);
+	boolean WriteSPI (const void *pData, unsigned nLength);	// polled
 
 	/// \brief Write framebuffer rows y1..y2, pixel columns x1..x2 (aligned to 2 pixels)
 	boolean Flush (unsigned x1, unsigned x2, unsigned y1, unsigned y2);
@@ -109,7 +138,8 @@ private:
 	static u8 ToRAM (TRawColor nColor)	{ return (nColor & 0x0F) * 0x11; }
 
 private:
-	CSPIMaster *m_pSPIMaster;
+	CSPIMaster *m_pSPIMaster;		// one of these two is set
+	CSPIMasterDMA *m_pSPIMasterDMA;
 	unsigned m_nChipSelect;
 	unsigned m_nClockSpeed;
 	unsigned m_nCPOL;
@@ -120,7 +150,14 @@ private:
 	unsigned m_nColumnOffset;
 	unsigned m_nRotation;
 
-	u8 m_Framebuffer[Height][Width];	// controller format: gray level in both nibbles
+	volatile boolean m_bBusy;		// DMA frame transfer running
+
+	// Controller format: gray level in both nibbles. Cache-line aligned,
+	// because it is a DMA source.
+	u8 m_Framebuffer[Height][Width] CACHE_ALIGN;
+
+	// The SPI DMA always receives as many bytes as it sends
+	DMA_BUFFER (u8, m_RxDiscard, FrameBytes);
 };
 
 #endif
