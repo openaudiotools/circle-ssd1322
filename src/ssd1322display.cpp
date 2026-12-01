@@ -52,15 +52,41 @@ CSSD1322Display::CSSD1322Display (CSPIMaster *pSPIMaster,
 				  unsigned nCPOL, unsigned nCPHA)
 :	CDisplay (I8),
 	m_pSPIMaster (pSPIMaster),
+	m_pSPIMasterDMA (nullptr),
 	m_nChipSelect (nChipSelect),
 	m_nClockSpeed (nClockSpeed),
 	m_nCPOL (nCPOL),
 	m_nCPHA (nCPHA),
 	m_DCPin (nDCPin, GPIOModeOutput),
 	m_nColumnOffset (28),
-	m_nRotation (0)
+	m_nRotation (0),
+	m_bBusy (FALSE)
 {
 	assert (m_pSPIMaster != nullptr);
+
+	m_ResetPin.AssignPin (nResetPin);
+	m_ResetPin.SetMode (GPIOModeOutput, FALSE);
+
+	memset (m_Framebuffer, 0, sizeof m_Framebuffer);
+}
+
+CSSD1322Display::CSSD1322Display (CSPIMasterDMA *pSPIMaster,
+				  unsigned nDCPin, unsigned nResetPin,
+				  unsigned nChipSelect, unsigned nClockSpeed,
+				  unsigned nCPOL, unsigned nCPHA)
+:	CDisplay (I8),
+	m_pSPIMaster (nullptr),
+	m_pSPIMasterDMA (pSPIMaster),
+	m_nChipSelect (nChipSelect),
+	m_nClockSpeed (nClockSpeed),
+	m_nCPOL (nCPOL),
+	m_nCPHA (nCPHA),
+	m_DCPin (nDCPin, GPIOModeOutput),
+	m_nColumnOffset (28),
+	m_nRotation (0),
+	m_bBusy (FALSE)
+{
+	assert (m_pSPIMasterDMA != nullptr);
 
 	m_ResetPin.AssignPin (nResetPin);
 	m_ResetPin.SetMode (GPIOModeOutput, FALSE);
@@ -184,6 +210,56 @@ void CSSD1322Display::SetArea (const TArea &rArea, const void *pPixels,
 
 boolean CSSD1322Display::WriteFrame (const void *pFrame)
 {
+	WaitWhileBusy ();
+	CopyFrame (pFrame);
+
+	return Flush (0, Width - 1, 0, Height - 1);
+}
+
+boolean CSSD1322Display::StartWriteFrame (const void *pFrame)
+{
+	if (m_pSPIMasterDMA == nullptr || m_bBusy)
+	{
+		return FALSE;
+	}
+
+	CopyFrame (pFrame);
+
+	// Window and write command are a few bytes: sent polled
+	const u8 Cols[] = {(u8) m_nColumnOffset, (u8) (m_nColumnOffset + Width / 2 - 1)};
+	const u8 Rows[] = {0, Height - 1};
+
+	if (   !WriteCommand (SetColumnAddress, Cols, sizeof Cols)
+	    || !WriteCommand (SetRowAddress, Rows, sizeof Rows)
+	    || !WriteCommand (WriteRAM))
+	{
+		return FALSE;
+	}
+
+	// D/C stays high until the transfer is complete: the next command
+	// waits for that in WaitWhileBusy()
+	m_DCPin.Write (HIGH);
+
+	m_bBusy = TRUE;
+
+	m_pSPIMasterDMA->SetCompletionRoutine (DMACompletionRoutine, this);
+	m_pSPIMasterDMA->StartWriteRead (m_nChipSelect, m_Framebuffer, m_RxDiscard, FrameBytes);
+
+	return TRUE;
+}
+
+void CSSD1322Display::DMACompletionRoutine (boolean bStatus, void *pParam)
+{
+	CSSD1322Display *pThis = (CSSD1322Display *) pParam;
+	assert (pThis != nullptr);
+
+	// A failed transfer only loses this frame; the next one rewrites
+	// the window and the whole RAM
+	pThis->m_bBusy = FALSE;
+}
+
+void CSSD1322Display::CopyFrame (const void *pFrame)
+{
 	assert (pFrame != nullptr);
 
 	const u8 *pFrom = (const u8 *) pFrame;
@@ -192,8 +268,15 @@ boolean CSSD1322Display::WriteFrame (const void *pFrame)
 	{
 		*pTo++ = ToRAM (*pFrom++);
 	}
+}
 
-	return Flush (0, Width - 1, 0, Height - 1);
+void CSSD1322Display::WaitWhileBusy (void)
+{
+	// Cleared by the DMA completion interrupt
+	while (m_bBusy)
+	{
+		// just wait
+	}
 }
 
 boolean CSSD1322Display::Flush (unsigned x1, unsigned x2, unsigned y1, unsigned y2)
@@ -242,14 +325,11 @@ void CSSD1322Display::HardwareReset (void)
 
 boolean CSSD1322Display::WriteCommand (u8 ucCommand, const u8 *pParams, unsigned nParams)
 {
-	assert (m_pSPIMaster != nullptr);
-
-	m_pSPIMaster->SetClock (m_nClockSpeed);
-	m_pSPIMaster->SetMode (m_nCPOL, m_nCPHA);
+	WaitWhileBusy ();
 
 	// Command byte with D/C low, its parameters with D/C high
 	m_DCPin.Write (LOW);
-	if (m_pSPIMaster->Write (m_nChipSelect, &ucCommand, 1) != 1)
+	if (!WriteSPI (&ucCommand, 1))
 	{
 		return FALSE;
 	}
@@ -266,12 +346,29 @@ boolean CSSD1322Display::WriteCommand (u8 ucCommand, const u8 *pParams, unsigned
 
 boolean CSSD1322Display::WriteData (const void *pData, unsigned nLength)
 {
-	assert (m_pSPIMaster != nullptr);
-
-	m_pSPIMaster->SetClock (m_nClockSpeed);
-	m_pSPIMaster->SetMode (m_nCPOL, m_nCPHA);
+	WaitWhileBusy ();
 
 	m_DCPin.Write (HIGH);
+
+	return WriteSPI (pData, nLength);
+}
+
+boolean CSSD1322Display::WriteSPI (const void *pData, unsigned nLength)
+{
+	// Polled on either master; the clock and mode are set every time, in
+	// case other devices share the SPI bus
+	if (m_pSPIMasterDMA != nullptr)
+	{
+		m_pSPIMasterDMA->SetClock (m_nClockSpeed);
+		m_pSPIMasterDMA->SetMode (m_nCPOL, m_nCPHA);
+
+		return m_pSPIMasterDMA->WriteReadSync (m_nChipSelect, pData, nullptr, nLength)
+		       == (int) nLength;
+	}
+
+	assert (m_pSPIMaster != nullptr);
+	m_pSPIMaster->SetClock (m_nClockSpeed);
+	m_pSPIMaster->SetMode (m_nCPOL, m_nCPHA);
 
 	return m_pSPIMaster->Write (m_nChipSelect, pData, nLength) == (int) nLength;
 }
